@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111111">
+  <title>Поиск заведений — 1mind</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="./" aria-label="1mind, на главную"><span class="mark" aria-hidden="true">1</span>1mind</a>
+    </div>
+  </header>
+  <main>
+    <div class="masthead">
+      <div class="wrap hero">
+        <div>
+          <h1>Поиск заведений</h1>
+          <p>Подбери компании по нише, городу и открытым контактам.</p>
+        </div>
+        <a class="hero-link" href="https://yandex.ru/maps/" target="_blank" rel="noopener noreferrer">Открыть Яндекс Карты <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+
+    <div class="wrap workspace">
+      <form class="panel filters" id="search-form">
+        <div class="filter-head">
+          <h2>Параметры</h2>
+          <button type="reset" class="text-button">Сбросить</button>
+        </div>
+        <div class="search-fields">
+          <label class="field">
+            <span>Ниша</span>
+            <input id="niche" name="niche" value="Цветы" placeholder="Например, автосервис" maxlength="80" required>
+          </label>
+          <div class="suggestions" aria-label="Примеры ниш">
+            <button type="button" class="suggestion" data-niche="Автосервис">Автосервисы</button>
+            <button type="button" class="suggestion" data-niche="Детейлинг">Детейлинг</button>
+            <button type="button" class="suggestion" data-niche="Салон красоты">Салоны красоты</button>
+          </div>
+          <div class="field-grid">
+            <label class="field"><span>Город</span><input name="city" value="Москва" maxlength="80" required></label>
+            <label class="field"><span>Количество</span><input name="limit" type="number" value="10" min="1" max="50" required></label>
+          </div>
+        </div>
+        <fieldset class="channels">
+          <legend>Какие контакты нужны</legend>
+          <div class="channel-grid">
+            <label><input type="checkbox" name="contacts" value="telegram"><span>Telegram</span></label>
+            <label><input type="checkbox" name="contacts" value="whatsapp"><span>WhatsApp</span></label>
+            <label><input type="checkbox" name="contacts" value="mobile" checked><span>Сотовый</span></label>
+          </div>
+          <label class="field small-field" id="match-field" hidden><span>Совпадение</span>
+            <select name="match"><option value="any">Любой из выбранных</option><option value="all">Все выбранные</option></select>
+          </label>
+        </fieldset>
+        <label class="check-line"><input type="checkbox" name="noWebsite"><span>Только без указанного сайта</span></label>
+        <button type="submit" class="primary" id="search-button"><span class="search-icon" aria-hidden="true"></span><span id="button-text">Найти заведения</span></button>
+        <details class="advanced">
+          <summary>Источник и область поиска</summary>
+          <div class="advanced-body">
+            <label class="field small-field"><span>Источник данных</span>
+              <select name="source"><option value="osm">OpenStreetMap</option><option value="yandex">Яндекс Карты (API)</option></select>
+            </label>
+            <p class="hint" id="source-hint">Открытая база. Контакты есть только у части заведений.</p>
+            <label class="field small-field"><span>Ссылка на область в Яндекс Картах</span>
+              <input type="url" name="mapsUrl" maxlength="1600" placeholder="https://yandex.ru/maps/…">
+            </label>
+            <p class="hint">Необязательно. Вставь полный адрес с параметрами ll и z, чтобы искать вокруг центра карты.</p>
+          </div>
+        </details>
+      </form>
+
+      <section class="panel result" id="result" aria-labelledby="result-title">
+        <header class="result-head">
+          <div><h2 id="result-title">Результаты</h2><p id="result-subtitle">Название, адрес и контакты в одном списке.</p></div>
+          <button type="button" class="secondary" id="demo-button">Показать пример</button>
+        </header>
+        <div id="state" class="state" role="status" aria-live="polite">
+          <div class="state-icon" aria-hidden="true"><span></span></div>
+          <p class="state-title" id="state-title">Здесь появятся заведения</p>
+          <p class="state-text" id="state-text">Настрой параметры и запусти поиск.</p>
+          <a class="hero-link" id="local-link" href="http://127.0.0.1:8766/" hidden>Перейти к поиску <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="notice" id="notice" role="status" hidden></p>
+        <div class="export-tools" id="export-tools" hidden>
+          <a class="secondary export-download" id="google-export" download="1mind-places.xlsx"><span class="download-icon" aria-hidden="true"></span>Скачать XLSX для Google Таблиц</a>
+          <details class="export-help" id="export-help">
+            <summary>Как открыть в Google Таблицах</summary>
+            <p>Открой <a href="https://sheets.google.com/" target="_blank" rel="noopener noreferrer">Google Таблицы ↗</a> и выбери «Файл» → «Импорт» → «Загрузка». Загрузи файл и выбери «Создать таблицу» или «Вставить новые листы».</p>
+          </details>
+        </div>
+        <div class="table-wrap" id="table-wrap" hidden>
+          <table>
+            <thead><tr><th scope="col">Заведение</th><th scope="col">Контакты</th><th scope="col">Яндекс Карты</th></tr></thead>
+            <tbody id="results"></tbody>
+          </table>
+        </div>
+        <footer class="result-footer">
+          <span id="result-meta">Первый поиск ещё не запущен</span>
+          <span id="result-source">Источник по умолчанию: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a></span>
+        </footer>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

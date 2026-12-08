@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: 1mind-parser
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python hosting.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: ONE_MIND_SITE_PASSWORD
+        sync: false
