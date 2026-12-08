@@ -42,7 +42,11 @@
             <button type="button" class="suggestion" data-niche="Салон красоты">Салоны красоты</button>
           </div>
           <div class="field-grid">
-            <label class="field"><span>Город</span><input name="city" value="Москва" maxlength="80" required></label>
+            <label class="field"><span>Город</span><input name="city" value="Москва" list="city-suggestions" maxlength="80" required></label>
+            <datalist id="city-suggestions">
+              <option value="Москва"><option value="Санкт-Петербург"><option value="Казань">
+              <option value="Екатеринбург"><option value="Новосибирск"><option value="Владивосток">
+            </datalist>
             <label class="field"><span>Количество</span><input name="limit" type="number" value="10" min="1" max="50" required></label>
           </div>
         </div>
@@ -83,6 +87,7 @@
           <div class="state-icon" aria-hidden="true"><span></span></div>
           <p class="state-title" id="state-title">Здесь появятся заведения</p>
           <p class="state-text" id="state-text">Настрой параметры и запусти поиск.</p>
+          <div class="state-actions" id="state-actions" hidden></div>
           <a class="hero-link" id="local-link" href="http://127.0.0.1:8766/" hidden>Перейти к поиску <span aria-hidden="true">↗</span></a>
         </div>
         <p class="notice" id="notice" role="status" hidden></p>

@@ -147,6 +147,8 @@ input[type="checkbox"] { margin: 0; width: 15px; height: 15px; accent-color: var
 .state.error .state-icon span::after { width: 3px; height: 3px; border-radius: 50%; top: 17px; left: 10.5px; }
 .state-title { font-size: 19px; font-weight: 720; letter-spacing: -.023em; }
 .state-text { margin-top: var(--s1); color: var(--muted); max-width: 400px; }
+.state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-top: var(--s4); max-width: 460px; }
+.state-actions a { display: inline-flex; align-items: center; text-underline-offset: 3px; }
 .notice {
   margin: var(--s3) var(--s4); padding: var(--s3); border-left: 2px solid var(--ink);
   background: var(--subtle); border-radius: var(--r1); font-size: 14px;

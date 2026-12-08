@@ -5,6 +5,7 @@ const form = byId("search-form");
 const searchButton = byId("search-button");
 const demoButton = byId("demo-button");
 const state = byId("state");
+const stateActions = byId("state-actions");
 const table = byId("table-wrap");
 const result = byId("result");
 const fields = form.elements;
@@ -30,6 +31,8 @@ function showState(type, title, text) {
   byId("state-text").textContent = text;
   byId("notice").hidden = true;
   byId("local-link").hidden = true;
+  stateActions.replaceChildren();
+  stateActions.hidden = true;
   table.hidden = true;
   showExport(null);
   reveal(state);
@@ -45,7 +48,7 @@ function refreshFilters() {
   fields.match.disabled = !multipleContacts;
   byId("match-field").hidden = !multipleContacts;
   byId("source-hint").textContent = fields.source.value === "osm"
-    ? "Европейский набор OpenStreetMap, включая Москву. Контакты есть только у части заведений."
+    ? "OpenStreetMap. Сервер выбирается по городу. Контакты указаны только у части заведений."
     : "Нужен ключ API. Яндекс отдаёт телефоны и основной URL. Отдельных полей для мессенджеров нет.";
 }
 
@@ -139,6 +142,54 @@ function describeCount(count) {
   return count + " " + noun;
 }
 
+function addSearchAction(label, query) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary";
+  button.textContent = label;
+  button.addEventListener("click", () => {
+    fields.niche.value = query.niche;
+    fields.city.value = query.city;
+    fields.limit.value = query.limit;
+    fields.match.value = query.match;
+    fields.noWebsite.checked = query.noWebsite;
+    fields.source.value = query.source;
+    fields.mapsUrl.value = query.mapsUrl;
+    for (const checkbox of form.querySelectorAll("input[name=contacts]")) {
+      checkbox.checked = query.contacts.includes(checkbox.value);
+    }
+    refreshFilters();
+    runSearch(query);
+  });
+  stateActions.append(button);
+  stateActions.hidden = false;
+}
+
+function showEmptyResults(query, excludedByWebsite) {
+  const requested = query.contacts.map((kind) => labels[kind]).join(", ");
+  const text = excludedByWebsite > 0
+    ? "Контакты подошли, но в этих карточках указан сайт. Исключено: " + describeCount(excludedByWebsite) + "."
+    : requested
+      ? "В проверенных карточках нет совпадений по выбранным контактам: " + requested + "."
+      : "В выбранной нише и области не нашлось заведений, которые прошли фильтры.";
+  showState("empty", "Совпадений нет", text);
+  if (query.source === "demo") return;
+  if (excludedByWebsite > 0) {
+    addSearchAction("Искать и с сайтом", { ...query, noWebsite: false });
+  }
+  if (query.contacts.length && !query.contacts.includes("mobile")) {
+    addSearchAction("Искать также с сотовым", { ...query, contacts: [...query.contacts, "mobile"], match: "any" });
+  } else if (query.contacts.length > 1 && query.match === "all") {
+    addSearchAction("Подойдёт любой из контактов", { ...query, match: "any" });
+  } else if (query.contacts.length) {
+    addSearchAction("Искать без фильтра по контактам", { ...query, contacts: [], match: "any" });
+  }
+  const maps = new URL("https://yandex.ru/maps/");
+  maps.searchParams.set("text", query.niche + " " + query.city);
+  stateActions.append(makeLink(maps.href, "Посмотреть в Яндекс Картах ↗", "secondary"));
+  stateActions.hidden = false;
+}
+
 function showExport(exportId) {
   byId("export-tools").hidden = !exportId;
   const download = byId("google-export");
@@ -154,17 +205,16 @@ function render(data, query) {
   const body = byId("results");
   const count = data.rows.length;
   const isDemo = data.source === "demo";
+  const place = data.areaMode === "near-city" ? "окрестности города " + data.city :
+    data.areaMode === "map" ? "область на карте" : data.city || query.city;
   byId("result-subtitle").textContent = isDemo
     ? "Пример выдачи · вымышленные контакты"
-    : query.niche + " · " + query.city;
+    : query.niche + " · " + place;
   byId("result-meta").textContent = "Найдено: " + describeCount(count) + " из " + data.limit + " запрошенных";
   setSource(data.source);
   body.replaceChildren();
   if (count === 0) {
-    const requested = query.contacts.map((kind) => labels[kind]).join(", ");
-    const details = requested ? " Контакты в запросе: " + requested + "." : "";
-    const site = query.noWebsite ? " Учитывались только записи без указанного сайта." : "";
-    showState("empty", "Совпадений нет", "В данных выбранного источника нет заведений, которые прошли все фильтры." + details + site);
+    showEmptyResults(query, data.excludedByWebsite);
     return;
   }
   for (const row of data.rows) appendRow(body, row, isDemo, data.source);
@@ -196,6 +246,7 @@ async function runSearch(query) {
   byId("result-meta").textContent = "Поиск выполняется";
   setSource(query.source);
   showState("loading", "Ищем заведения", "Проверяем доступные контакты и собираем ссылки.");
+  let status;
   try {
     const response = await fetch("api/search", {
       method: "POST",
@@ -203,6 +254,7 @@ async function runSearch(query) {
       body: JSON.stringify(query),
       signal: AbortSignal.timeout(85_000),
     });
+    status = response.status;
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Запрос не выполнен.");
     render(data, query);
@@ -212,6 +264,9 @@ async function runSearch(query) {
       ? "Источник не ответил вовремя. Попробуй сузить область поиска."
       : error instanceof TypeError ? "Проверь соединение и обнови страницу." : error.message;
     showState("error", "Не удалось выполнить поиск", text);
+    if (status >= 500 || error.name === "TimeoutError" || error instanceof TypeError) {
+      addSearchAction("Повторить поиск", query);
+    }
   } finally {
     searchButton.disabled = false;
     demoButton.disabled = false;

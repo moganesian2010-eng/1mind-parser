@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 import webbrowser
+from collections import OrderedDict
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -19,16 +20,21 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
+from city_index import canonical_city, city_bounds, city_key, lookup_city
 from workbook_export import WORKBOOK_MIME, WORKBOOK_NAME, locations_workbook
 
 
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 OVERPASS = "https://ovp.dresel.systems/api/interpreter"
+OVERPASS_ASIA = "https://ovp.dresel.systems/api-as/interpreter"
+OVERPASS_FALLBACK = "https://overpass.private.coffee/api/interpreter"
 YANDEX = "https://search-maps.yandex.ru/v1/"
 CONTACTS = {"telegram", "whatsapp", "mobile"}
 OSM_TAGS = {
-    "детейлинг": (("service", "car_detailing"), ("car:detailing", "yes"), ("car_wash:detailing", "yes")),
+    "детейлинг": (("service", "car_detailing"), ("shop", "car_detailing"),
+                 ("car_detailing", "yes"), ("service:car_detailing", "yes"),
+                 ("car:detailing", "yes"), ("car_wash:detailing", "yes")),
     "автосервис": (("shop", "car_repair"),),
     "автомойка": (("amenity", "car_wash"),),
     "цветы": (("shop", "florist"),),
@@ -40,7 +46,7 @@ OSM_TAGS = {
     "фитнес": (("leisure", "fitness_centre"),),
     "ветклиника": (("amenity", "veterinary"),),
 }
-OSM_CITY_AREAS = {"москва": 3600102269}
+OSM_CITY_AREAS = {"москва": 3600102269, "санкт петербург": 3600337422}
 ALIASES = {
     "цветочный салон": "цветы", "цветочный магазин": "цветы", "флористика": "цветы",
     "детейлинг-центр": "детейлинг", "детейлинг студия": "детейлинг",
@@ -62,6 +68,8 @@ LOG = logging.getLogger("1mind")
 SEARCH_LOCK = threading.Lock()
 EXPORT_LOCK = threading.Lock()
 EXPORTS = {}
+OVERPASS_CACHE_LOCK = threading.Lock()
+OVERPASS_CACHE = OrderedDict()
 
 
 class AppError(Exception):
@@ -116,6 +124,7 @@ class Search:
             raise AppError("Некорректный режим поиска.")
         if not isinstance(raw.get("noWebsite", False), bool):
             raise AppError("Некорректный фильтр сайта.")
+        values["city"] = canonical_city(values["city"])
         return cls(**values, limit=limit, contacts=tuple(dict.fromkeys(selected)), match=mode,
                    no_website=raw.get("noWebsite", False), source=source,
                    bounds=map_bounds(raw.get("mapsUrl", "")))
@@ -174,9 +183,9 @@ def map_bounds(value):
     return lat - span * .55, lon - span, lat + span * .55, lon + span
 
 
-def fetch_json(url, source):
+def fetch_json(url, source, form=None):
     headers = {"User-Agent": "1mind-Local-Places/1.0", "Accept": "application/json"}
-    request = Request(url, headers=headers)
+    request = Request(url, headers=headers, data=urlencode(form).encode() if form is not None else None)
     opener = build_opener(NoRedirect())
     for attempt in range(2):
         try:
@@ -197,7 +206,7 @@ def fetch_json(url, source):
                 raise AppError("Яндекс не принял ключ. Проверь доступ к API Поиска по организациям.", 502)
             if status == 429:
                 later = f" примерно через {int(retry_after)} сек." if retry_after.isascii() and retry_after.isdigit() and len(retry_after) <= 6 else " чуть позже."
-                raise AppError(f"{source} ограничил запросы. Повтори{later}", 503)
+                raise AppError(f"{source} ограничил запросы. Повтори{later}", 429)
             if source == "Яндекс" and not attempt and 500 <= status < 600:
                 time.sleep(0.5)
                 continue
@@ -312,21 +321,42 @@ def osm_row(item, city):
                     map_link(name, address, point))
 
 
-def overpass_query(search):
+@dataclass(frozen=True)
+class OsmScope:
+    bounds: tuple | None
+    area_id: int | None
+    longitude: float | None
+    label: str
+
+
+def overpass_scope(search):
+    if search.bounds:
+        _, west, _, east = search.bounds
+        return OsmScope(search.bounds, None, (west + east) / 2, "map")
+    place = lookup_city(search.city)
+    if area_id := OSM_CITY_AREAS.get(city_key(search.city)):
+        return OsmScope(None, area_id, place[1] if place else None, "boundary")
+    if place:
+        return OsmScope(city_bounds(place), None, place[1], "near-city")
+    return OsmScope(None, None, None, "boundary")
+
+
+def overpass_query(search, scope=None):
+    scope = scope or overpass_scope(search)
     quote = lambda value: json.dumps(value, ensure_ascii=False)
     niche = search.niche.lower()
     category = ALIASES.get(niche, niche)
-    if search.bounds:
-        area = "(" + ",".join(f"{coord:.7f}" for coord in search.bounds) + ")"
+    if scope.bounds:
+        area = "(" + ",".join(f"{coord:.7f}" for coord in scope.bounds) + ")"
         setup = ""
-    elif area_id := OSM_CITY_AREAS.get(search.city.casefold()):
-        setup = f"area({area_id})->.city;"
+    elif scope.area_id:
+        setup = f"area({scope.area_id})->.city;.city out count;"
         area = "(area.city)"
     else:
         city_names = dict.fromkeys((search.city, search.city.title()))
         filters = "".join(f'area["{tag}"={quote(city)}]["boundary"="administrative"];'
                           for tag in ("name", "name:ru") for city in city_names)
-        setup = f"({filters})->.city;"
+        setup = f"({filters})->.city;.city out count;"
         area = "(area.city)"
     selectors = [f"[{quote(key)}={quote(value)}]" for key, value in OSM_TAGS.get(category, ())]
     if category == "барбершоп":
@@ -338,7 +368,8 @@ def overpass_query(search):
     if category == "детейлинг":
         car_types = ('["amenity"="car_wash"]', '["shop"="car_repair"]', '["shop"="car_accessories"]')
         setup += "(" + "".join(f"nwr{selector}{area};" for selector in car_types) + ")->.cars;"
-        queries += 'nwr.cars["name"~"(детейлинг|Детейлинг|ДЕТЕЙЛИНГ|detailing)",i];'
+        detailing = '(детейлинг|Детейлинг|ДЕТЕЙЛИНГ|detailing)'
+        queries += "".join(f'nwr.cars["{key}"~"{detailing}",i];' for key in ("name", "name:ru", "description"))
     social_filters = overpass_social_filters(search)
     if social_filters and len(selectors) == 1 and category != "детейлинг":
         queries = "".join(f"nwr{selectors[0]}{filter_}{area};" for filter_ in social_filters)
@@ -367,14 +398,85 @@ def escape_ere(value):
     return re.sub(r"([.\[\]\\*+?^$${}()|])", r"\\\1", value)
 
 
-def overpass_rows(search):
-    endpoint = os.getenv("ONE_MIND_OVERPASS_URL", OVERPASS)
+def request_overpass(endpoint, query, post=False):
     separator = "&" if "?" in endpoint else "?"
-    result = fetch_json(endpoint + separator + urlencode({"data": overpass_query(search)}), "OpenStreetMap")
+    params = {"data": query}
+    if post:
+        result = fetch_json(endpoint, "OpenStreetMap", params)
+    else:
+        result = fetch_json(endpoint + separator + urlencode(params), "OpenStreetMap")
     if result.get("remark") or not isinstance(result.get("elements"), list):
         raise AppError("OpenStreetMap не завершил поиск. Попробуй сузить область или повторить позже.", 503)
-    for item in result["elements"]:
-        if row := osm_row(item, "" if search.bounds else search.city):
+    return result["elements"]
+
+
+def covered_scope(elements, scope):
+    return scope.bounds is not None or any(
+        item.get("type") == "count" and str(item.get("tags", {}).get("areas", "0")) != "0"
+        for item in elements
+    )
+
+
+def records_in(elements):
+    return [item for item in elements if item.get("type") != "count"]
+
+
+def query_osm(search, scope):
+    custom = os.getenv("ONE_MIND_OVERPASS_URL")
+    asian = scope.longitude is not None and scope.longitude >= 46
+    regional = OVERPASS_ASIA if asian else OVERPASS
+    alternate = OVERPASS if asian else OVERPASS_ASIA
+    endpoint = custom or regional
+    global_fallback = os.getenv("ONE_MIND_OVERPASS_FALLBACK_URL", "" if custom else OVERPASS_FALLBACK)
+    query = overpass_query(search, scope)
+    cache_key = endpoint, query
+    with OVERPASS_CACHE_LOCK:
+        cached = OVERPASS_CACHE.get(cache_key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+        OVERPASS_CACHE.pop(cache_key, None)
+    try:
+        elements = request_overpass(endpoint, query)
+    except AppError as error:
+        if not global_fallback or global_fallback == endpoint or error.status not in (502, 503, 504):
+            raise
+        LOG.info("Retrying OpenStreetMap search on secondary Overpass endpoint")
+        try:
+            elements = request_overpass(global_fallback, query, post=True)
+        except AppError as retry_error:
+            if retry_error.status == 429:
+                raise
+            raise AppError("Серверы OpenStreetMap не завершили поиск. Попробуй повторить или сузить область.", 503) from None
+    else:
+        # Near the regional split, one mirror can return a successful but empty response.
+        border = scope.bounds and scope.longitude is not None and 42 <= scope.longitude <= 54
+        if not custom and (not covered_scope(elements, scope) or (border and not records_in(elements))):
+            try:
+                other = request_overpass(alternate, query)
+            except AppError:
+                if not covered_scope(elements, scope) or border:
+                    raise
+            else:
+                if records_in(other) or not covered_scope(elements, scope):
+                    elements = other
+    if not covered_scope(elements, scope):
+        if scope.area_id:
+            raise AppError("Источник не загрузил границы города. Повтори поиск или задай область ссылкой на карту.", 503)
+        raise AppError("Город не распознан. Проверь название или задай область ссылкой на Яндекс Карты.", 422)
+    records = records_in(elements)
+    if records:
+        with OVERPASS_CACHE_LOCK:
+            OVERPASS_CACHE[cache_key] = time.monotonic() + 300, records
+            OVERPASS_CACHE.move_to_end(cache_key)
+            while len(OVERPASS_CACHE) > 16:
+                OVERPASS_CACHE.popitem(last=False)
+    return records
+
+
+def overpass_rows(search):
+    scope = overpass_scope(search)
+    for item in query_osm(search, scope):
+        if row := osm_row(item, "" if scope.label != "boundary" else search.city):
             yield row
 
 
@@ -424,6 +526,7 @@ def search_rows(search):
     rows = []
     seen = set()
     checked = 0
+    excluded_by_website = 0
     caution = None
     provider = {"osm": overpass_rows, "yandex": yandex_rows, "demo": demo_rows}[search.source]
     try:
@@ -435,15 +538,20 @@ def search_rows(search):
             checked += 1
             present = [bool(row["contacts"][kind]) for kind in search.contacts]
             contact_match = not present or (all(present) if search.match == "all" else any(present))
-            if contact_match and (not search.no_website or not row["website"]):
-                rows.append(row)
+            if contact_match:
+                if search.no_website and row["website"]:
+                    excluded_by_website += 1
+                else:
+                    rows.append(row)
             if len(rows) >= search.limit:
                 break
     except AppError as error:
         if not rows:
             raise
         caution = str(error)
-    return {"rows": rows, "checked": checked, "limit": search.limit, "source": search.source, "caution": caution}
+    return {"rows": rows, "checked": checked, "excludedByWebsite": excluded_by_website,
+            "limit": search.limit, "source": search.source, "caution": caution, "city": search.city,
+            "areaMode": overpass_scope(search).label if search.source == "osm" else None}
 
 
 def json_response(status, data, headers=()):
